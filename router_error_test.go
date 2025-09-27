@@ -5,18 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/gorilla/mux"
-	"github.com/tryfix/kstream/admin"
-	"github.com/tryfix/kstream/consumer"
-	"github.com/tryfix/kstream/producer"
-	"github.com/tryfix/log"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/mux"
+	"github.com/tryfix/kstream/admin"
+	"github.com/tryfix/kstream/consumer"
+	"github.com/tryfix/kstream/producer"
+	"github.com/tryfix/log"
 )
 
 type someError struct {
@@ -69,12 +70,14 @@ var somePrehandlerError = func(ctx context.Context, payload HttpPayload) (interf
 }
 
 type somehandler struct {
-	actualUserId     uuid.UUID
-	actualSomeInt    int
-	actualSomeString string
-	actualAccid      customInt
-	actualPayload    fooRequest
-	mu               sync.Mutex
+	actualUserId       uuid.UUID
+	actualSomeInt      int
+	actualSomeString   string
+	actualAccid        customInt
+	actualPayload      fooRequest
+	actualQueryParam   string
+	expectedQueryParam string
+	mu                 sync.Mutex
 }
 
 func (s *somehandler) Handle(ctx context.Context, request Payload) error {
@@ -85,6 +88,9 @@ func (s *somehandler) Handle(ctx context.Context, request Payload) error {
 	s.actualSomeString = request.Header(`some-string`).(string)
 	s.actualAccid = request.Param(`acc-id`).(customInt)
 	s.actualPayload = request.Body.(fooRequest)
+	if qoo := request.Query("qoo"); qoo != nil {
+		s.actualQueryParam = qoo.(string)
+	}
 	return nil
 }
 
