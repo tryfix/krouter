@@ -3,6 +3,12 @@ package krouter
 import (
 	"context"
 	"fmt"
+	"io/ioutil"
+	"net/http"
+	"reflect"
+	"strconv"
+	"time"
+
 	"github.com/Shopify/sarama"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -10,11 +16,6 @@ import (
 	"github.com/tryfix/kstream/data"
 	"github.com/tryfix/log"
 	traceable_context "github.com/tryfix/traceable-context"
-	"io/ioutil"
-	"net/http"
-	"reflect"
-	"strconv"
-	"time"
 )
 
 type InvalidHeaderError struct {
@@ -30,12 +31,14 @@ func (i InvalidHeaderError) Error() string {
 type Payload struct {
 	headers map[string]interface{}
 	params  map[string]interface{}
+	query   map[string]interface{}
 	Body    interface{}
 }
 
 type HttpPayload struct {
 	headers map[string]string
 	params  map[string]string
+	query   map[string]string
 	Body    interface{}
 }
 
@@ -45,6 +48,10 @@ func (p *HttpPayload) Param(name string) string {
 
 func (p *HttpPayload) Header(name string) string {
 	return p.headers[name]
+}
+
+func (p *HttpPayload) Query(name string) string {
+	return p.query[name]
 }
 
 type PreRouteHandleFunc func(ctx context.Context, payload HttpPayload) (interface{}, error)
@@ -57,6 +64,10 @@ func (p *Payload) Param(name string) interface{} {
 
 func (p *Payload) Header(name string) interface{} {
 	return p.headers[name]
+}
+
+func (p *Payload) Query(name string) interface{} {
+	return p.query[name]
 }
 
 type handlerOption func(*Handler)
@@ -92,6 +103,16 @@ func HandlerWithParameter(name string, typ ParamType) handlerOption {
 	}
 }
 
+func HandlerWithQueryParam(name string, typ ParamType, required bool) handlerOption {
+	return func(h *Handler) {
+		h.supportedQueryParams = append(h.supportedQueryParams, Param{
+			name:      name,
+			typ:       typ,
+			whenEmpty: nil,
+		})
+	}
+}
+
 func HandlerWithSuccessHandlerFunc(fn SuccessHandlerFunc) handlerOption {
 	return func(h *Handler) {
 		h.successHandlerFunc = fn
@@ -119,21 +140,21 @@ func HandlerWithContextExtractor(fn ContextExtractor) handlerOption {
 type KeyMapper func(ctx context.Context, routeName string, body interface{}, params, headers map[string]string) (string, error)
 
 type Handler struct {
-	request            *Payload
-	logger             log.Logger
-	postHandler        PostRouteHandleFunc
-	preHandler         PreRouteHandleFunc
-	validators         []Validator
-	encode             Encoder
-	supportedHeaders   []Param
-	supportedParams    []Param
-	router             *Router
-	name               string
-	headersFuncs       map[string]func() string
-	keyMapper          KeyMapper
-	successHandlerFunc SuccessHandlerFunc
-	errorHandlerFunc   ErrorHandlerFunc
-	contextExtractor   ContextExtractor
+	logger               log.Logger
+	postHandler          PostRouteHandleFunc
+	preHandler           PreRouteHandleFunc
+	validators           []Validator
+	encode               Encoder
+	supportedHeaders     []Param
+	supportedParams      []Param
+	supportedQueryParams []Param
+	router               *Router
+	name                 string
+	headersFuncs         map[string]func() string
+	keyMapper            KeyMapper
+	successHandlerFunc   SuccessHandlerFunc
+	errorHandlerFunc     ErrorHandlerFunc
+	contextExtractor     ContextExtractor
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +171,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Request) error {
 	rawParams := map[string]string{}
 	rawHeaders := map[string]string{}
+	rawQuery := map[string]string{}
 
 	// apply http request headers to re-route headers
 	for _, h := range h.supportedHeaders {
@@ -163,6 +185,16 @@ func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Requ
 			}
 		}
 		rawHeaders[h.name] = h.whenEmpty()
+	}
+
+	// apply query parameters
+	queryValues := r.URL.Query()
+	for _, q := range h.supportedQueryParams {
+		if value := queryValues.Get(q.name); value != "" {
+			rawQuery[q.name] = value
+		} else if q.whenEmpty != nil {
+			rawQuery[q.name] = q.whenEmpty()
+		}
 	}
 
 	// apply http Router params to re-route params
@@ -202,9 +234,16 @@ func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	// decode query parameters
+	_, err = h.decodeParams(h.supportedQueryParams, rawQuery)
+	if err != nil {
+		return fmt.Errorf("failed to decode query parameters: %v", err)
+	}
+
 	payload := HttpPayload{
 		headers: rawHeaders,
 		params:  rawParams,
+		query:   rawQuery,
 		Body:    v,
 	}
 
@@ -227,6 +266,7 @@ func (h *Handler) serve(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	route := Route{
 		Params:  rawParams,
 		Headers: rawHeaders,
+		Query:   rawQuery,
 		Payload: string(byt),
 		Name:    h.name,
 	}

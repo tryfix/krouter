@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"time"
+
 	"github.com/Shopify/sarama"
 	"github.com/google/uuid"
 	"github.com/tryfix/errors"
@@ -12,9 +15,7 @@ import (
 	"github.com/tryfix/kstream/producer"
 	"github.com/tryfix/log"
 	"github.com/tryfix/metrics"
-	"github.com/tryfix/traceable-context"
-	"net/http"
-	"time"
+	traceable_context "github.com/tryfix/traceable-context"
 )
 
 type group struct {
@@ -262,9 +263,16 @@ func (r *Router) process(ctx context.Context, record *data.Record) error {
 		return errors.WithPrevious(err, fmt.Sprintf(`header decode error on route [%s]`, route.Name))
 	}
 
+	// decode query parameters
+	query, err := h.decodeParams(h.supportedQueryParams, route.Query)
+	if err != nil {
+		return errors.WithPrevious(err, fmt.Sprintf(`query parameter decode error on route [%s]`, route.Name))
+	}
+
 	payload := Payload{
 		params:  params,
 		headers: headers,
+		query:   query,
 		Body:    nil,
 	}
 

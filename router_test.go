@@ -5,18 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/gorilla/mux"
-	"github.com/tryfix/kstream/admin"
-	"github.com/tryfix/kstream/consumer"
-	"github.com/tryfix/kstream/producer"
-	"github.com/tryfix/log"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/mux"
+	"github.com/tryfix/kstream/admin"
+	"github.com/tryfix/kstream/consumer"
+	"github.com/tryfix/kstream/producer"
+	"github.com/tryfix/log"
 )
 
 type testErrorResponse struct {
@@ -87,8 +88,11 @@ func TestHandler_ServeHTTP(t *testing.T) {
 		Id:   1000,
 		Name: "some name",
 	}
+	assertQueryParam := "var"
 
-	payloadhandler := new(somehandler)
+	payloadhandler := &somehandler{
+		expectedQueryParam: assertQueryParam,
+	}
 
 	h := router.NewHandler(`route1`, fooRequestEncoder{}, somePrehandler, payloadhandler.Handle,
 		HandlerWithHeader(`user-id`, ParamTypeUuid, nil),
@@ -96,6 +100,8 @@ func TestHandler_ServeHTTP(t *testing.T) {
 		HandlerWithHeader(`some-string`, ParamTypeString, nil),
 		HandlerWithHeader(`trace-id`, ParamTypeUuid, func() string { return uuid.New().String() }),
 		HandlerWithParameter(`acc-id`, `my-custom-type`),
+		HandlerWithQueryParam(`qoo`, ParamTypeString, false),
+		HandlerWithQueryParam(`qoo`, ParamTypeString, false),
 		HandlerWithKeyMapper(func(ctx context.Context, routeName string, body interface{}, params, headers map[string]string) (s string, err error) {
 			return fmt.Sprint(params[`acc-id`]), nil
 		}),
@@ -128,7 +134,7 @@ func TestHandler_ServeHTTP(t *testing.T) {
 		t.Error(err)
 	}
 	buff := bytes.NewBuffer(testByt)
-	req := httptest.NewRequest("POST", "http://example.com/foo/1222/bar", buff)
+	req := httptest.NewRequest("POST", "http://example.com/foo/1222/bar?qoo=var", buff)
 	req.Header.Set(`user-id`, assertUserId.String())
 	req.Header.Set(`some-int`, `133`)
 	req.Header.Set(`some-string`, assertSomeString)
@@ -137,6 +143,9 @@ func TestHandler_ServeHTTP(t *testing.T) {
 	r := mux.NewRouter()
 	r.Handle(`/foo/{acc-id}/bar`, h).Methods(http.MethodPost)
 	r.ServeHTTP(w, req)
+
+	// Query parameter validation is now done through the handler's stored value
+	time.Sleep(1 * time.Second)
 
 	res := successResponse{}
 	if err := json.NewDecoder(w.Result().Body).Decode(&res); err != nil {
@@ -170,5 +179,9 @@ func TestHandler_ServeHTTP(t *testing.T) {
 	}
 	if !reflect.DeepEqual(payloadhandler.actualPayload, assertpayload) {
 		t.Fail()
+	}
+	if payloadhandler.actualQueryParam != payloadhandler.expectedQueryParam {
+		t.Errorf("Expected query param 'qoo' to be '%s', got '%s'",
+			payloadhandler.expectedQueryParam, payloadhandler.actualQueryParam)
 	}
 }
